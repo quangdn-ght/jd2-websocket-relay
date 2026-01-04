@@ -2,7 +2,7 @@
 
 ## System Architecture
 
-The JDownloader WebSocket Relay is a cloud-based relay service that enables remote access to local JDownloader instances through a 2-tier WebSocket architecture.
+The JDownloader WebSocket Relay is a cloud-based service that enables remote access to JDownloader instances through a simplified WebSocket architecture.
 
 ```
 ┌─────────────────┐
@@ -10,40 +10,35 @@ The JDownloader WebSocket Relay is a cloud-based relay service that enables remo
 │   (Client UI)   │
 └────────┬────────┘
          │ WebSocket
-         │ ws://relay-server:8080/ws/client?controller_id=X
+         │ ws://relay-server:8080/ws/client
          ▼
 ┌─────────────────────────────────────────┐
 │     Cloud Relay Server (FastAPI)        │
 │  ┌───────────────────────────────────┐  │
-│  │  Connection Manager               │  │
-│  │  • Routes messages between        │  │
-│  │    clients and controllers        │  │
-│  │  • Tracks active connections      │  │
+│  │  WebSocket Manager                │  │
+│  │  • Manages client connections     │  │
 │  │  • Handles authentication         │  │
+│  │  • Tracks active sessions         │  │
+│  └───────────────────────────────────┘  │
+│  ┌───────────────────────────────────┐  │
+│  │  JDownloader Controller           │  │
+│  │  • Connects via myjdapi           │  │
+│  │  • Processes download commands    │  │
+│  │  • Returns status & results       │  │
 │  └───────────────────────────────────┘  │
 └────────┬────────────────────────────────┘
-         │ WebSocket
-         │ ws://relay-server:8080/ws/controller?controller_id=X
+         │ myjdapi (HTTP/S)
+         │ MyJDownloader account authentication
          ▼
-┌─────────────────────────────────────────┐
-│   Local Controller (NAS/Home Server)    │
-│  ┌───────────────────────────────────┐  │
-│  │  controller_client.py             │  │
-│  │  • Connects to relay              │  │
-│  │  • Forwards commands to JD        │  │
-│  │  • Auto-reconnects on failure     │  │
-│  └──────────┬────────────────────────┘  │
-└───────────┬─┘
-            │ myjdapi Python library
-            ▼
 ┌─────────────────────────────────────────┐
 │      MyJDownloader Cloud Service        │
 └────────┬────────────────────────────────┘
-         │
+         │ Maintains connection to
          ▼
 ┌─────────────────┐
 │  JDownloader    │
 │  Instance       │
+│  (Local/NAS)    │
 └─────────────────┘
 ```
 
@@ -63,131 +58,135 @@ The JDownloader WebSocket Relay is a cloud-based relay service that enables remo
 - Persistent settings (localStorage)
 
 ### 2. Cloud Relay Server
-- **Technology**: Python + FastAPI + uvicorn
+- **Technology**: Python + FastAPI + uvicorn + myjdapi
 - **Location**: Cloud server (DigitalOcean, AWS, etc.)
-- **Purpose**: Routes messages between clients and controllers
+- **Purpose**: Manages client connections and communicates with JDownloader via MyJDownloader Cloud Service
 - **Ports**: 8080 (default, configurable)
+- **Authentication**: Uses JDownloader account credentials (email/password)
 
 **Key Features:**
-- Multi-client, multi-controller support
-- Connection routing and management
+- Multi-client support
+- Direct JDownloader integration via myjdapi
 - API key authentication (optional)
-- Controller allowlist
 - Session management
 - Health monitoring
 - RESTful API endpoints
+- Real-time command processing
 
 **Endpoints:**
 - `GET /` - Landing page with service info
 - `GET /demo` - Web client demo
 - `GET /docs` - Auto-generated API documentation
 - `GET /health` - Health check with metrics
-- `GET /controllers` - List connected controllers
 - `GET /sessions` - Session information (requires auth)
-- `WS /ws/client?controller_id=X` - Client WebSocket
-- `WS /ws/controller?controller_id=X` - Controller WebSocket
+- `WS /ws/client` - Client WebSocket connection
 
-### 3. Local Controller Client
-- **Technology**: Python + websockets + myjdapi
-- **Location**: NAS, home server, or local machine
-- **Purpose**: Bridges relay to local JDownloader instance
-- **Requirements**: Python 3.8+, jd2-controller library
+### 3. MyJDownloader Cloud Service
+- **Technology**: HTTP/S API provided by JDownloader team
+- **Location**: JDownloader's cloud infrastructure
+- **Purpose**: Maintains persistent connection to JDownloader instances
+- **Access**: Via myjdapi Python library from relay server
 
-**Key Features:**
-- Auto-connection to relay
-- Auto-reconnection with exponential backoff
-- Command processing and validation
-- Error handling and logging
-- Background service capability (systemd)
+**Authentication:**
+- Requires JDownloader account (email/password)
+- No separate API tokens needed
+- Same account used by JDownloader client
 
 ### 4. JDownloader Instance
 - **Technology**: Java application
-- **Location**: Local machine/NAS
-- **Connection**: Via MyJDownloader cloud service
-- **Access**: Through myjdapi Python library
+- **Location**: Local machine/NAS (anywhere with internet)
+- **Connection**: Connects to MyJDownloader Cloud Service automatically
+- **Requirements**: JDownloader 2 with MyJDownloader enabled
 
 ## Message Flow
 
-### 1. Client Connects to Controller
+### 1. Client Connects to Relay
 
 ```
-Client                  Relay                   Controller
-  │                      │                          │
-  ├─ WS Connect ────────>│                          │
-  │  ?controller_id=X    │                          │
-  │                      │                          │
-  │<──── Welcome ────────┤                          │
-  │  {type: "welcome"}   │                          │
+Client                  Relay Server            MyJDownloader
+  │                          │                        │
+  ├─ WS Connect ────────────>│                        │
+  │                          │                        │
+  │<──── Welcome ────────────┤                        │
+  │  {type: "welcome",       │                        │
+  │   client_id: "xyz"}      │                        │
+  │                          │                        │
+  │                          ├─ Authenticate ───────>│
+  │                          │  (email/password)      │
+  │                          │                        │
+  │                          │<─── Session Token ─────┤
 ```
 
-### 2. Client Sends Command
+### 2. Client Sends Download Command
 
 ```
-Client                  Relay                   Controller
-  │                      │                          │
-  ├─ {action:"status"}──>│                          │
-  │                      │                          │
-  │                      ├─ + _client_id ─────────>│
-  │                      │  {action:"status",       │
-  │                      │   _client_id:"abc123"}   │
-  │                      │                          │
-  │                      │                          ├─ Process
-  │                      │                          │  command
-  │                      │                          │
-  │                      │<─────── Response ────────┤
-  │                      │  {type:"response",       │
-  │                      │   success:true,          │
-  │                      │   _client_id:"abc123"}   │
-  │                      │                          │
-  │<──── Response ───────┤                          │
-  │  {type:"response",   │                          │
-  │   success:true}      │                          │
+Client                  Relay Server            MyJDownloader        JDownloader
+  │                          │                        │                   │
+  ├─ {action:"add_link"}────>│                        │                   │
+  │  url: "https://..."      │                        │                   │
+  │                          │                        │                   │
+  │                          ├─ API Call ───────────>│                   │
+  │                          │  /linkgrabber/add      │                   │
+  │                          │                        │                   │
+  │                          │                        ├─ Push Command ───>│
+  │                          │                        │                   │
+  │                          │                        │<─── Confirm ──────┤
+  │                          │                        │                   │
+  │                          │<─── Response ──────────┤                   │
+  │                          │  {success: true}       │                   │
+  │                          │                        │                   │
+  │<──── Response ────────────┤                        │                   │
+  │  {type:"response",       │                        │                   │
+  │   success:true,          │                        │                   │
+  │   data: {...}}           │                        │                   │
 ```
 
-### 3. Controller Disconnects
+### 3. Client Requests Status
 
 ```
-Client                  Relay                   Controller
-  │                      │                          │
-  │                      │<──── Disconnect ─────────┤
-  │                      │                          X
-  │                      │                          
-  │                      ├─ Clean up mappings
-  │                      ├─ Notify connected clients
-  │                      │
-  │<──── Error ──────────┤
-  │  "Controller not     │
-  │   connected"         │
+Client                  Relay Server            MyJDownloader        JDownloader
+  │                          │                        │                   │
+  ├─ {action:"status"}──────>│                        │                   │
+  │                          │                        │                   │
+  │                          ├─ API Call ───────────>│                   │
+  │                          │  /downloads/query      │                   │
+  │                          │                        │                   │
+  │                          │                        ├─ Query Status ───>│
+  │                          │                        │                   │
+  │                          │                        │<─── Status ───────┤
+  │                          │                        │                   │
+  │                          │<─── Response ──────────┤                   │
+  │                          │  {downloads: [...]}    │                   │
+  │                          │                        │                   │
+  │<──── Response ────────────┤                        │                   │
+  │  {type:"response",       │                        │                   │
+  │   downloads: [...]}      │                        │                   │
 ```
 
 ## Security Model
 
-### Authentication Levels
+### Authentication Layers
 
-1. **No Authentication** (default for development)
-   - All controllers allowed
-   - No API key required
-   - Suitable for private deployments
-
-2. **API Key Authentication**
-   - Controllers must provide API key
+1. **Client to Relay Authentication** (optional)
+   - API key authentication for relay access
    - Configured via `API_KEY` environment variable
-   - Key sent in query parameter or header
+   - Suitable for private/public deployments
 
-3. **Controller Allowlist**
-   - Whitelist specific controller IDs
-   - Configured via `CONTROLLER_ALLOWLIST` environment variable
-   - Empty list = allow all
+2. **Relay to MyJDownloader Authentication** (required)
+   - JDownloader account credentials (email/password)
+   - Configured via `JDOWNLOADER_EMAIL` and `JDOWNLOADER_PASSWORD`
+   - Uses same account as your JDownloader client
+   - No separate API token needed
 
 ### Session Management
 
-- Each connection gets a unique session ID
+- Each WebSocket connection gets a unique session ID
 - Session tracking includes:
   - Connection timestamp
   - Last activity time
   - Message count
   - Error count
-  - Metadata (controller ID, name, etc.)
+  - Client metadata
 
 ### Network Security
 
@@ -195,6 +194,16 @@ Client                  Relay                   Controller
 - **CORS**: Configurable origins
 - **Rate Limiting**: Configurable per-minute limits
 - **Firewall**: Only expose necessary ports
+- **Credentials**: Store securely in environment variables
+
+### JDownloader Account Security
+
+**Important Notes:**
+- The relay server uses YOUR JDownloader account
+- Anyone with relay access can control your JDownloader
+- Use API key authentication to restrict access
+- Consider using a dedicated JDownloader account for the relay
+- Never commit credentials to version control
 
 ## Scalability Considerations
 
@@ -223,32 +232,33 @@ Client                  Relay                   Controller
 ## Error Handling
 
 ### Client-Side Errors
-- Connection failures → Auto-reconnect
-- Invalid controller ID → Close with error
-- Timeout → Reconnect with backoff
+- Connection failures → Auto-reconnect with backoff
+- Network timeout → Reconnect
+- Invalid command → Error response
 
 ### Server-Side Errors
-- Controller not found → Close connection
-- Invalid API key → Reject connection
+- Invalid API key → Reject WebSocket connection
 - Rate limit exceeded → Temporary block
-- Internal error → Log and notify
+- MyJDownloader authentication failed → Log and alert
+- Internal error → Log and return error response
 
-### Controller-Side Errors
-- Relay connection lost → Auto-reconnect
-- JDownloader unavailable → Return error response
-- Command processing error → Return error response
+### MyJDownloader API Errors
+- Account authentication failure → Cannot start relay
+- JDownloader offline → Return "device not connected" error
+- API timeout → Retry with backoff
+- Command error → Return error details to client
 
 ## Performance Characteristics
 
 ### Latency
-- **Client → Relay**: Depends on internet connection
-- **Relay processing**: < 5ms
-- **Relay → Controller**: Depends on internet connection
-- **Controller → JDownloader**: ~100-500ms (MyJDownloader API)
+- **Client → Relay**: Network latency (typically 10-100ms)
+- **Relay processing**: < 5ms (WebSocket handling)
+- **Relay → MyJDownloader API**: ~100-500ms (cloud API)
+- **MyJDownloader → JDownloader**: ~50-200ms (push notification)
 - **Total round-trip**: Typically 200-1000ms
 
 ### Throughput
-- **Message rate**: Up to 1000 msg/sec per connection
+- **Message rate**: Up to 100 commands/sec per client
 - **Concurrent connections**: Limited by server resources
 - **Bandwidth**: Minimal (JSON messages, typically < 1KB)
 
@@ -259,18 +269,20 @@ Client                  Relay                   Controller
 
 ## Deployment Patterns
 
-### Pattern 1: Public Relay + Private Controllers
-- Relay on public cloud (DigitalOcean, AWS, etc.)
-- Controllers on home networks/NAS devices
-- Most common deployment
+### Pattern 1: Public Cloud Relay (Recommended)
+- Relay server on public cloud (DigitalOcean, AWS, Heroku, etc.)
+- JDownloader on local machine/NAS (anywhere with internet)
+- Most flexible - access from anywhere
+- Requires securing relay with API key
 
 ### Pattern 2: Private Network Only
-- All components on same network
+- All components on same local network
 - No public exposure
-- For corporate/private use
+- For testing or local-only use
+- No external dependencies except MyJDownloader
 
-### Pattern 3: VPN-based
-- Controllers connect via VPN
+### Pattern 3: VPS with VPN
+- Relay on VPS with VPN access
 - Additional security layer
 - For sensitive environments
 
@@ -281,6 +293,7 @@ Client                  Relay                   Controller
 - **FastAPI** - Modern async web framework
 - **uvicorn** - ASGI server
 - **websockets** - WebSocket support
+- **myjdapi** - JDownloader API client library
 - **python-dotenv** - Configuration management
 
 ### Frontend (Web Client)
@@ -289,28 +302,40 @@ Client                  Relay                   Controller
 - **Vanilla JavaScript** - WebSocket handling
 - **LocalStorage API** - Persistent settings
 
-### Controller Client
-- **Python 3.8+**
-- **websockets** - WebSocket client
-- **myjdapi** - JDownloader API wrapper
-- **asyncio** - Async operation
+### MyJDownloader Integration
+- **myjdapi** - Python library for MyJDownloader API
+- **HTTP/S** - Communication protocol
+- **Account-based auth** - Email/password authentication
+- **Push notifications** - Real-time command delivery to JDownloader
 
 ## Configuration Management
 
 ### Environment Variables
 All configuration via environment variables:
-- Server settings (host, port)
-- Authentication (API key, allowlist)
-- Security (CORS, rate limiting)
-- Logging (level, format)
+
+**Server Settings:**
+- `HOST` - Server bind address (default: 0.0.0.0)
+- `PORT` - Server port (default: 8080)
+
+**JDownloader Authentication (Required):**
+- `JDOWNLOADER_EMAIL` - Your MyJDownloader account email
+- `JDOWNLOADER_PASSWORD` - Your MyJDownloader account password
+
+**Security (Optional):**
+- `API_KEY_ENABLED` - Enable API key auth (default: false)
+- `API_KEY` - API key for client authentication
+- `CORS_ORIGINS` - Allowed CORS origins (default: *)
+- `RATE_LIMIT_ENABLED` - Enable rate limiting (default: true)
+- `RATE_LIMIT_PER_MINUTE` - Max requests per minute (default: 60)
+
+**Logging:**
+- `LOG_LEVEL` - Logging level (default: info)
 
 ### Configuration Files
-- `.env` - Runtime configuration
+- `.env` - Runtime configuration (keep secure!)
 - `.env.example` - Template with defaults
-- `.env.controller.example` - Controller template
 
 ### Systemd Services
-- `jd2-relay.service` - Relay server
-- `jd2-controller-client.service` - Controller client
+- `jd2-relay.service` - Relay server service
 - Auto-start on boot
 - Auto-restart on failure

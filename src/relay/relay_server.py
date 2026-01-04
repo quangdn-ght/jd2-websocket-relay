@@ -8,15 +8,17 @@ Supports multiple users and multiple JDownloader instances.
 import asyncio
 import json
 import uuid
-from typing import Dict, Set, Optional
+from typing import Dict, Set, Optional, List
 from datetime import datetime
 from pathlib import Path
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, Query, Depends
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, Query, Depends, Body
 from fastapi.responses import HTMLResponse, FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 import uvicorn
 from collections import defaultdict
+import myjdapi
 
 # Import configuration and security modules
 from src.relay.config import config
@@ -187,13 +189,13 @@ async def get_root():
                     <h3>🚀 Quick Access</h3>
                     <a href="/demo" class="btn">Launch Web Client</a>
                     <a href="/docs" class="btn" style="background: linear-gradient(135deg, #11998e 0%, #38ef7d 100%);">API Documentation</a>
-                    <a href="/controllers" class="btn" style="background: linear-gradient(135deg, #ee0979 0%, #ff6a00 100%);">View Controllers</a>
+                    <a href="/sessions" class="btn" style="background: linear-gradient(135deg, #ee0979 0%, #ff6a00 100%);">View Sessions</a>
                 </div>
                 
                 <div class="card">
-                    <h3>📡 WebSocket Endpoints</h3>
-                    <p><strong>Web Client:</strong> <code>ws://your-server:8080/ws/client?controller_id=YOUR_ID</code></p>
-                    <p><strong>Local Controller:</strong> <code>ws://your-server:8080/ws/controller?controller_id=YOUR_ID</code></p>
+                    <h3>📡 WebSocket Endpoint</h3>
+                    <p><strong>Web Client:</strong> <code>ws://your-server:8080/ws/client</code></p>
+                    <p><em>Connects directly to MyJDownloader using server credentials</em></p>
                 </div>
                 
                 <div class="card">
@@ -202,10 +204,10 @@ async def get_root():
 Web Client (Browser)
        ↓ WebSocket
    Cloud Relay (Here)
-       ↓ WebSocket
-Local Controller
        ↓ myjdapi
-   JDownloader
+MyJDownloader Cloud
+       ↓
+   JDownloader Instance
                     </pre>
                 </div>
             </div>
@@ -247,7 +249,109 @@ async def list_sessions(authorized: bool = Depends(validate_api_key)):
 @app.get("/metrics")
 async def get_metrics(authorized: bool = Depends(validate_api_key)):
     """Get relay server metrics and statistics"""
-    return get_metrics_summary()Validate controller ID format
+    return get_metrics_summary()
+
+
+# Pydantic models for API requests
+class JDownloaderLoginRequest(BaseModel):
+    email: str
+    password: str
+
+
+class JDownloaderDevice(BaseModel):
+    id: str
+    name: str
+    type: str
+    status: str
+
+
+@app.post("/api/jdownloader/devices")
+async def get_jdownloader_devices(request: JDownloaderLoginRequest):
+    """
+    Login to My.JDownloader and retrieve list of connected devices.
+    This allows users to discover their JDownloader instance IDs.
+    """
+    try:
+        # Initialize My.JDownloader API client
+        jd = myjdapi.Myjdapi()
+        jd.set_app_key("jd2-websocket-relay")
+        
+        # Connect to My.JDownloader with credentials
+        print(f"Attempting to connect to My.JDownloader with email: {request.email}")
+        success = jd.connect(request.email, request.password)
+        
+        if not success:
+            print(f"Authentication failed for {request.email}")
+            raise HTTPException(
+                status_code=401,
+                detail="Failed to authenticate with My.JDownloader. Check your credentials."
+            )
+        
+        print(f"Successfully connected for {request.email}")
+        
+        # Update device list
+        jd.update_devices()
+        
+        # Get list of devices
+        devices = jd.list_devices()
+        print(f"Found {len(devices) if devices else 0} devices")
+        
+        if not devices:
+            return {
+                "success": True,
+                "devices": [],
+                "message": "No devices found. Make sure JDownloader is running and connected to My.JDownloader."
+            }
+        
+        # Format device information
+        device_list = []
+        for device in devices:
+            # Handle both dict and object formats
+            if isinstance(device, dict):
+                device_info = {
+                    "id": device.get("id", ""),
+                    "name": device.get("name", "Unknown"),
+                    "type": device.get("type", "jd"),
+                    "status": device.get("status", "UNKNOWN")
+                }
+            else:
+                device_info = {
+                    "id": getattr(device, "device_id", getattr(device, "id", "")),
+                    "name": getattr(device, "name", "Unknown"),
+                    "type": getattr(device, "device_type", getattr(device, "type", "jd")),
+                    "status": "online" if getattr(device, "status", 0) == 1 else "offline"
+                }
+            device_list.append(device_info)
+        
+        # Disconnect after getting device list
+        jd.disconnect()
+        
+        return {
+            "success": True,
+            "devices": device_list,
+            "message": f"Found {len(device_list)} device(s)"
+        }
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        print(f"Error in get_jdownloader_devices: {type(e).__name__}: {str(e)}")
+        import traceback
+        traceback.print_exc()
+        raise HTTPException(
+            status_code=500,
+            detail=f"Error connecting to My.JDownloader: {str(e)}"
+        )
+
+
+@app.websocket("/ws/client")
+async def websocket_client_endpoint(
+    websocket: WebSocket,
+    controller_id: str = Query(..., description="ID of the controller to connect to")
+):
+    """WebSocket endpoint for web clients"""
+    
+    # Validate controller ID format
     try:
         validate_controller_id(controller_id)
     except HTTPException as e:
@@ -260,24 +364,16 @@ async def get_metrics(authorized: bool = Depends(validate_api_key)):
         return
     
     client_id = await manager.connect_web_client(websocket, controller_id)
-        
-    # Record connection metrics
-    metrics_collector.record_connection()    # Create session
+    
+    # Create session
     session_manager.create_client_session(
         client_id, 
         controller_id,
         {"controller_id": controller_id}
+    )
     
-    controller_id: str = Query(..., description="ID of the controller to connect to")
-):
-    """WebSocket endpoint for web clients"""
-    
-    # Check if controller exists
-    if controller_id not in manager.controllers:
-        await websocket.close(code=1008, reason="Controller not found")
-        return
-    
-    client_id = await manager.connect_web_client(websocket, controller_id)
+    # Record connection metrics
+    metrics_collector.record_connection()
     
     try:
         # Send welcome message
@@ -307,14 +403,29 @@ async def get_metrics(authorized: bool = Depends(validate_api_key)):
                     })
                     
             except json.JSONDecodeError:
-        session_manager.remove_session(client_id)
                 await websocket.send_json({
                     "type": "error",
                     "error": "Invalid JSON format",
                     "timestamp": datetime.now().isoformat()
                 })
             except Exception as e:
-                await websocket.send_json({,
+                await websocket.send_json({
+                    "type": "error",
+                    "error": str(e),
+                    "timestamp": datetime.now().isoformat()
+                })
+    
+    except WebSocketDisconnect:
+        manager.disconnect_web_client(client_id)
+        session_manager.remove_session(client_id)
+        metrics_collector.record_disconnection()
+
+
+@app.websocket("/ws/controller")
+async def websocket_controller_endpoint(
+    websocket: WebSocket,
+    controller_id: str = Query(..., description="Unique ID for this controller"),
+    name: str = Query(None, description="Display name for this controller"),
     api_key: str = Query(None, description="API key for authentication")
 ):
     """WebSocket endpoint for local controllers"""
@@ -352,59 +463,23 @@ async def get_metrics(authorized: bool = Depends(validate_api_key)):
         session_id,
         controller_id,
         metadata
-        
+    )
+    
     # Record connection metrics
     metrics_collector.record_connection(controller_id)
-@app.websocket("/ws/controller")
-async def websocket_controller_endpoint(
-    websocket: WebSocket,
-    controller_id: str = Query(..., description="Unique ID for this controller"),
-    name: str = Query(None, description="Display name for this controller")
-):
-    """WebSocket endpoint for local controllers"""
     
-    metadata = {
-        "name": name or controller_id,
-        "connected_at": datetime.now().isoformat()
-    }
-    
-    await manager.connect_controller(websocket, controller_id, metadata)
-    session_manager.remove_session(f"controller_{controller_id}")
-        
     try:
         # Send welcome message
         await websocket.send_json({
-            "type": "welcome with controller status"""
-    controllers_status = []
-    
-    for controller_id in manager.controllers.keys():
-        session = session_manager.get_controller_session(controller_id)
-        controllers_status.append({
+            "type": "welcome",
+            "message": "Controller connected to relay server",
             "controller_id": controller_id,
-            "connected": True,
-            "clients_connected": len(manager.controller_to_clients.get(controller_id, set())),
-            "uptime_seconds": session.get_session_duration() if session else 0,
-            "name": manager.controller_metadata.get(controller_id, {}).get("name", controller_id)
+            "timestamp": datetime.now().isoformat()
         })
-    # Display configuration
-    config.display_config()
-    
-    print("\n🌐 Starting JDownloader WebSocket Relay Server...")
-    print("=" * 60)
-    print(f"📡 Web Client endpoint: ws://{config.HOST}:{config.PORT}/ws/client?controller_id=YOUR_ID")
-    print(f"🖥️  Controller endpoint: ws://{config.HOST}:{config.PORT}/ws/controller?controller_id=YOUR_ID")
-    print(f"🎨 Demo Client: http://{config.HOST}:{config.PORT}/demo")
-    print(f"📚 Documentation: http://{config.HOST}:{config.PORT}/docs")
-    print(f"🌐 Web UI: http://{config.HOST}:{config.PORT}/")
-    print(f"❤️  Health Check: http://{config.HOST}:{config.PORT}/health")
-    print("=" * 60)
-    print("\n🚀 Server starting...\n")
-    
-    uvicorn.run(
-        app,
-        host=config.HOST,
-        port=config.PORT,
-        log_level=config.LOG_LEVEL websocket.receive_text()
+        
+        while True:
+            # Receive message from controller
+            data = await websocket.receive_text()
             
             try:
                 message = json.loads(data)
@@ -422,7 +497,230 @@ async def websocket_controller_endpoint(
     
     except WebSocketDisconnect:
         manager.disconnect_controller(controller_id)
-        print(f"Controller {controller_id} disconnected")
+        session_manager.remove_session(f"controller_{controller_id}")
+        metrics_collector.record_disconnection()
+
+
+@app.websocket("/ws/jdownloader")
+async def websocket_jdownloader_endpoint(
+    websocket: WebSocket,
+    device_id: str = Query(..., description="JDownloader device ID from My.JDownloader"),
+    email: str = Query(..., description="My.JDownloader email"),
+    password: str = Query(..., description="My.JDownloader password")
+):
+    """
+    WebSocket endpoint for direct JDownloader connection via My.JDownloader API.
+    This endpoint bridges the web client directly to JDownloader without requiring a separate controller.
+    """
+    await websocket.accept()
+    
+    jd = None
+    device = None
+    
+    try:
+        # Connect to My.JDownloader
+        jd = myjdapi.Myjdapi()
+        jd.set_app_key("jd2-websocket-relay")
+        
+        success = jd.connect(email, password)
+        if not success:
+            await websocket.send_json({
+                "type": "error",
+                "error": "Failed to authenticate with My.JDownloader",
+                "timestamp": datetime.now().isoformat()
+            })
+            await websocket.close(code=1008, reason="Authentication failed")
+            return
+        
+        # Update and get device
+        jd.update_devices()
+        device = jd.get_device(device_id)
+        
+        if not device:
+            await websocket.send_json({
+                "type": "error",
+                "error": f"Device {device_id} not found",
+                "timestamp": datetime.now().isoformat()
+            })
+            await websocket.close(code=1008, reason="Device not found")
+            return
+        
+        # Send welcome message
+        await websocket.send_json({
+            "type": "welcome",
+            "message": "Connected to JDownloader",
+            "device_id": device_id,
+            "device_name": device.name if hasattr(device, 'name') else "JDownloader",
+            "timestamp": datetime.now().isoformat()
+        })
+        
+        # Handle commands from web client
+        while True:
+            data = await websocket.receive_text()
+            
+            try:
+                message = json.loads(data)
+                action = message.get("action")
+                
+                # Execute JDownloader command
+                response = await execute_jdownloader_command(device, action, message)
+                
+                await websocket.send_json(response)
+                
+            except json.JSONDecodeError:
+                await websocket.send_json({
+                    "type": "error",
+                    "error": "Invalid JSON format",
+                    "timestamp": datetime.now().isoformat()
+                })
+            except Exception as e:
+                await websocket.send_json({
+                    "type": "error",
+                    "error": str(e),
+                    "timestamp": datetime.now().isoformat()
+                })
+    
+    except WebSocketDisconnect:
+        print(f"JDownloader WebSocket disconnected: {device_id}")
+    except Exception as e:
+        print(f"Error in JDownloader WebSocket: {e}")
+        try:
+            await websocket.send_json({
+                "type": "error",
+                "error": str(e),
+                "timestamp": datetime.now().isoformat()
+            })
+        except:
+            pass
+    finally:
+        if jd:
+            try:
+                jd.disconnect()
+            except:
+                pass
+
+
+async def execute_jdownloader_command(device, action: str, message: dict) -> dict:
+    """Execute a JDownloader command and return the response"""
+    try:
+        if action == "connect":
+            # Already connected in the websocket handler
+            return {
+                "type": "response",
+                "action": action,
+                "success": True,
+                "message": "Already connected to JDownloader",
+                "device_name": device.name if hasattr(device, 'name') else "JDownloader",
+                "timestamp": datetime.now().isoformat()
+            }
+        
+        elif action == "get_downloads":
+            # Get download list
+            downloads = device.downloads.query_links()
+            return {
+                "type": "response",
+                "action": action,
+                "success": True,
+                "downloads": downloads,
+                "timestamp": datetime.now().isoformat()
+            }
+        
+        elif action == "start":
+            device.downloads.start_downloads()
+            return {
+                "type": "response",
+                "action": action,
+                "success": True,
+                "message": "Downloads started",
+                "timestamp": datetime.now().isoformat()
+            }
+        
+        elif action == "pause":
+            device.downloads.stop_downloads()
+            return {
+                "type": "response",
+                "action": action,
+                "success": True,
+                "message": "Downloads paused",
+                "timestamp": datetime.now().isoformat()
+            }
+        
+        elif action == "stop":
+            device.downloads.stop_downloads()
+            return {
+                "type": "response",
+                "action": action,
+                "success": True,
+                "message": "Downloads stopped",
+                "timestamp": datetime.now().isoformat()
+            }
+        
+        elif action == "add_links":
+            links = message.get("links", [])
+            package_name = message.get("package_name", "Downloads")
+            
+            if links:
+                device.linkgrabber.add_links([{
+                    "autostart": False,
+                    "links": "\n".join(links),
+                    "packageName": package_name
+                }])
+                
+                return {
+                    "type": "response",
+                    "action": action,
+                    "success": True,
+                    "message": f"Added {len(links)} link(s)",
+                    "timestamp": datetime.now().isoformat()
+                }
+            else:
+                return {
+                    "type": "response",
+                    "action": action,
+                    "success": False,
+                    "error": "No links provided",
+                    "timestamp": datetime.now().isoformat()
+                }
+        
+        elif action == "status":
+            # Get download status
+            status = device.downloads.get_speed_in_bytes()
+            return {
+                "type": "response",
+                "action": action,
+                "success": True,
+                "speed": status,
+                "timestamp": datetime.now().isoformat()
+            }
+        
+        elif action == "get_linkgrabber":
+            # Get linkgrabber list
+            links = device.linkgrabber.query_links()
+            return {
+                "type": "response",
+                "action": action,
+                "success": True,
+                "links": links,
+                "timestamp": datetime.now().isoformat()
+            }
+        
+        else:
+            return {
+                "type": "response",
+                "action": action,
+                "success": False,
+                "error": f"Unknown action: {action}",
+                "timestamp": datetime.now().isoformat()
+            }
+    
+    except Exception as e:
+        return {
+            "type": "response",
+            "action": action,
+            "success": False,
+            "error": str(e),
+            "timestamp": datetime.now().isoformat()
+        }
 
 
 @app.get("/health")

@@ -321,8 +321,21 @@
             <label for="relayUrl">🌐 Relay Server:</label>
             <input type="text" id="relayUrl" value="ws://localhost:8080" style="min-width: 250px;" placeholder="ws://your-relay-server:8080">
             
+            <div style="display: flex; gap: 10px; align-items: center; margin-left: 20px;">
+                <label for="jdUsername">👤 My.JDownloader Email:</label>
+                <input type="email" id="jdUsername" placeholder="your@email.com" style="min-width: 200px;">
+                
+                <label for="jdPassword">🔐 Password:</label>
+                <input type="password" id="jdPassword" placeholder="Password" style="min-width: 150px;">
+                
+                <button class="btn-info" onclick="loginToJDownloader()">🔑 Login & Get Devices</button>
+            </div>
+            
             <label for="controllerId">🖥️ Controller ID:</label>
-            <input type="text" id="controllerId" placeholder="my-controller-1" style="min-width: 200px;">
+            <select id="controllerId" style="min-width: 250px;">
+                <option value="">-- Select a device or enter manually --</option>
+            </select>
+            <input type="text" id="controllerIdManual" placeholder="Or enter controller ID manually" style="min-width: 250px; display: none;">
             
             <button class="btn-success" onclick="connectToRelay()">🔌 Connect to Relay</button>
             <button class="btn-danger" onclick="disconnectFromRelay()">❌ Disconnect</button>
@@ -402,26 +415,54 @@
                 </div>
             </div>
 
+            <!-- Log Output -->
+            <div class="panel" style="grid-column: 1 / -1;">
+                <h2>📝 Log Output</h2>
+                <div class="log-output" id="logOutput"></div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let ws = null;
         let relayConnected = false;
         let controllerConnected = false;
         let reconnectAttempts = 0;
         let reconnectTimer = null;
         const maxReconnectDelay = 30000; // 30 seconds
+        
+        // Store credentials for reconnection
+        let jdEmail = '';
+        let jdPassword = '';
+        let jdDeviceId = '';
 
-        // Connect to relay server
+        // Connect to relay server (modified to connect directly to JDownloader)
         function connectToRelay() {
             const relayUrl = document.getElementById('relayUrl').value.trim();
-            const controllerId = document.getElementById('controllerId').value.trim();
+            let deviceId = document.getElementById('controllerId').value.trim();
+            
+            // If dropdown is empty, try manual input
+            if (!deviceId) {
+                deviceId = document.getElementById('controllerIdManual').value.trim();
+            }
             
             if (!relayUrl) {
-                log('Please enter relay server URL', 'error');
+                log('Please login first to get devices', 'error');
                 return;
             }
             
-            if (!controllerId) {
-                log('Please enter controller ID', 'error');
+            if (!deviceId) {
+                log('Please select or enter a device ID', 'error');
                 return;
             }
+            
+            if (!jdEmail || !jdPassword) {
+                log('Please login first', 'error');
+                return;
+            }
+            
+            // Store device ID for reconnection
+            jdDeviceId = deviceId;
             
             // Normalize URL
             let normalizedUrl = relayUrl;
@@ -429,14 +470,14 @@
                 normalizedUrl = 'ws://' + normalizedUrl;
             }
             
-            const wsUrl = `${normalizedUrl}/ws/client?controller_id=${encodeURIComponent(controllerId)}`;
-            log(`Connecting to relay: ${wsUrl}...`, 'info');
+            const wsUrl = `${normalizedUrl}/ws/jdownloader?device_id=${encodeURIComponent(deviceId)}&email=${encodeURIComponent(jdEmail)}&password=${encodeURIComponent(jdPassword)}`;
+            log(`Connecting to JDownloader via relay...`, 'info');
             
             try {
                 ws = new WebSocket(wsUrl);
                 
                 ws.onopen = () => {
-                    log('✅ Connected to relay server', 'success');
+                    log('✅ WebSocket connection established', 'success');
                     relayConnected = true;
                     reconnectAttempts = 0;
                     updateRelayStatus();
@@ -528,55 +569,69 @@
             }
         }
 
-        // Legacy function for backward compatibility
-        function connectToWebSocket() {
-            connectToRelay(
-
-    <script>
-        let ws = null;
-        let isMonitoring = false;
-
-        // Connect to WebSocket server
-        function connectToWebSocket() {
-            const wsUrl = 'ws://localhost:8001/ws';
-            log(`Connecting to ${wsUrl}...`, 'info');
-
-            ws = new WebSocket(wsUrl);        }
-
-            ws.onopen = () => {
-                log('WebSocket connected', 'success');
-                updateStatus(true);
-            };
-
-            ws.onmessage = (event) => {
-                try {
-                    const data = JSON.parse(event.data);
-                    handleMessage(data);
-                } catch (error) {
-                    log(`Error parsing message: ${error}`, 'error');
-                }
-            };
-
-            ws.onerror = (error) => {
-                log(`WebSocket error: ${error}`, 'error');
-                updateStatus(false);
-            };
-
-            ws.onclose = () => {
-                log('WebSocket disconnected', 'warning');
-                updateStatus(false);
-            };
-        }
-
-        // Send command through WebSocket
-        function sendCommand(command) {
-            if (!ws || ws.readyState !== WebSocket.OPEN) {
-                log('Not connected to WebSocket', 'error');
+        // Login to My.JDownloader and get device list
+        async function loginToJDownloader() {
+            const username = document.getElementById('jdUsername').value.trim();
+            const password = document.getElementById('jdPassword').value.trim();
+            
+            if (!username || !password) {
+                log('Please enter My.JDownloader credentials', 'error');
                 return;
             }
-
-            log(`Sending command: ${command.action}`, 'info');
-            ws.send(JSON.stringify(command));
+            
+            log('Logging in to My.JDownloader...', 'info');
+            
+            try {
+                const response = await fetch('/api/jdownloader/devices', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({
+                        email: username,
+                        password: password
+                    })
+                });
+                
+                if (!response.ok) {
+                    const error = await response.json();
+                    log(`Login failed: ${error.detail || 'Unknown error'}', 'error');
+                    return;
+                }
+                
+                const data = await response.json();
+                
+                if (data.devices && data.devices.length > 0) {
+                    // Store credentials for WebSocket connection
+                    jdEmail = username;
+                    jdPassword = password;
+                    
+                    log(`✅ Found ${data.devices.length} device(s)`, 'success');
+                    
+                    // Populate device dropdown
+                    const select = document.getElementById('controllerId');
+                    select.innerHTML = '<option value="">-- Select a device --</option>';
+                    
+                    data.devices.forEach(device => {
+                        const option = document.createElement('option');
+                        option.value = device.id;
+                        option.textContent = `${device.name} (${device.type}) - ${device.id}`;
+                        select.appendChild(option);
+                    });
+                    
+                    log('Select a device from the dropdown and click "Connect to Relay"', 'info');
+                } else {
+                    log('No devices found. Make sure JDownloader is running and connected to My.JDownloader', 'warning');
+                }
+                
+            } catch (error) {
+                log(`Login error: ${error.message}`, 'error');
+            }
+        }
+        
+        // Legacy function for backward compatibility (kept for old code)
+        function connectToWebSocket() {
+            connectToRelay();
         }
 
         // Handle incoming messages
@@ -603,9 +658,18 @@
                     updateRelayStatus();
                 }
             }
-        }    controllerConnected = true;
-                    updateRelayStatus();
-                
+        }
+
+        // Send command through WebSocket
+        function sendCommand(command) {
+            if (!ws || ws.readyState !== WebSocket.OPEN) {
+                log('Not connected to relay server', 'error');
+                return;
+            }
+
+            log(`Sending command: ${command.action}`, 'info');
+            ws.send(JSON.stringify(command));
+        }
 
         // Handle command responses
         function handleResponse(data) {
@@ -703,23 +767,22 @@
         }
 
         // Log message
-        functionlog('Not connected to relay server', 'error');
-                return;
-            }
-            sendCommand({ action: 'connect' });ogOutput.appendChild(entry);
+        function log(message, type = 'info') {
+            const logOutput = document.getElementById('logOutput');
+            const entry = document.createElement('div');
+            entry.className = `log-entry log-${type}`;
+            entry.textContent = `[${new Date().toLocaleTimeString()}] ${message}`;
+            logOutput.appendChild(entry);
             logOutput.scrollTop = logOutput.scrollHeight;
         }
 
-        // Command functions
+        // Command functions        // Command functions
         function connectToJD() {
             if (!ws || ws.readyState !== WebSocket.OPEN) {
-                connectToWebSocket();
-                setTimeout(() => {
-                    sendCommand({ action: 'connect' });
-                }, 1000);
-            } else {
-                sendCommand({ action: 'connect' });
+                log('Not connected to relay server', 'error');
+                return;
             }
+            sendCommand({ action: 'connect' });
         }
 
         function disconnectFromJD() {
@@ -778,7 +841,17 @@
             });
             isMonitoring = true;
             log('Monitoring started', 'success');
-        }log('💡 Enter relay server URL and controller ID, then click Connect', 'info');
+        }
+
+        function stopMonitoring() {
+            sendCommand({ action: 'stop_monitoring' });
+            isMonitoring = false;
+            log('Monitoring stopped', 'warning');
+        }
+
+        // Initialize on page load
+        window.addEventListener('load', () => {
+            log('💡 Enter relay server URL and controller ID, then click Connect', 'info');
             
             // Try to load saved settings from localStorage
             const savedRelayUrl = localStorage.getItem('relayUrl');
@@ -797,17 +870,7 @@
             });
             document.getElementById('controllerId').addEventListener('change', (e) => {
                 localStorage.setItem('controllerId', e.target.value);
-            }
-
-        function stopMonitoring() {
-            sendCommand({ action: 'stop_monitoring' });
-            isMonitoring = false;
-            log('Monitoring stopped', 'warning');
-        }
-
-        // Auto-connect on page load
-        window.addEventListener('load', () => {
-            connectToWebSocket();
+            });
         });
     </script>
 </body>

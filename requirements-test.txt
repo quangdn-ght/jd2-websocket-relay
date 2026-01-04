@@ -1,0 +1,7 @@
+# Testing dependencies
+pytest>=7.4.0
+pytest-asyncio>=0.21.0
+httpx>=0.24.0  # For TestClient
+
+# Additional dependencies for testing
+aiohttp>=3.8.5  # For connection testing script
