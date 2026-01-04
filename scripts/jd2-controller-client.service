@@ -1,0 +1,33 @@
+[Unit]
+Description=JDownloader Local Controller Client
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=jdownloader
+Group=jdownloader
+WorkingDirectory=/home/jdownloader/jd2-websocket-relay
+EnvironmentFile=/home/jdownloader/jd2-websocket-relay/.env
+ExecStart=/home/jdownloader/jd2-websocket-relay/venv/bin/python /home/jdownloader/jd2-websocket-relay/src/client/controller_client.py --relay ${RELAY_URL} --controller-id ${CONTROLLER_ID} --name ${CONTROLLER_NAME}
+
+# Restart policy with exponential backoff
+Restart=always
+RestartSec=10
+StartLimitInterval=300
+StartLimitBurst=5
+
+# Security
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=false
+ReadWritePaths=/home/jdownloader
+
+# Logging
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=jd2-controller-client
+
+[Install]
+WantedBy=multi-user.target

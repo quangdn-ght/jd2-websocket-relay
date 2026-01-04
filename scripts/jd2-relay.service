@@ -1,0 +1,31 @@
+[Unit]
+Description=JDownloader WebSocket Relay Server
+After=network.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=www-data
+Group=www-data
+WorkingDirectory=/opt/jd2-websocket-relay
+Environment="PATH=/opt/jd2-websocket-relay/venv/bin"
+ExecStart=/opt/jd2-websocket-relay/venv/bin/python /opt/jd2-websocket-relay/src/relay/relay_server.py
+
+# Restart policy
+Restart=always
+RestartSec=10
+
+# Security
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/jd2-websocket-relay
+
+# Logging
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=jd2-relay
+
+[Install]
+WantedBy=multi-user.target
