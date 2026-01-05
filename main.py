@@ -5,6 +5,7 @@ JDownloader WebSocket Relay - Main Entry Point
 This is the main entry point for the JDownloader WebSocket Relay service.
 It initializes the FastAPI application with uvicorn server.
 """
+import argparse
 import os
 import sys
 from pathlib import Path
@@ -23,11 +24,23 @@ load_dotenv()
 def main():
     """Main entry point for the relay server"""
     
-    # Get configuration from environment
-    host = os.getenv("HOST", "0.0.0.0")
-    port = int(os.getenv("PORT", "8080"))
+    # Parse command line arguments
+    parser = argparse.ArgumentParser(description="JDownloader WebSocket Relay Server")
+    parser.add_argument("--dev", action="store_true", 
+                       help="Enable development mode (auto-reload on file changes)")
+    parser.add_argument("--host", type=str, 
+                       help="Host to bind to (default: from .env or 0.0.0.0)")
+    parser.add_argument("--port", type=int, 
+                       help="Port to bind to (default: from .env or 8080)")
+    args = parser.parse_args()
+    
+    # Get configuration from environment, override with CLI args
+    host = args.host or os.getenv("HOST", "0.0.0.0")
+    port = args.port or int(os.getenv("PORT", "8080"))
     log_level = os.getenv("LOG_LEVEL", "info").lower()
-    reload = os.getenv("RELOAD", "false").lower() == "true"
+    
+    # Enable reload if --dev flag is set or RELOAD env var is true
+    reload = args.dev or (os.getenv("RELOAD", "false").lower() == "true")
     
     # Display startup information
     print("=" * 70)

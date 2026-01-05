@@ -42,6 +42,10 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# Mount static files
+static_dir = Path(__file__).parent.parent.parent / "static"
+app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
+
 
 class RelayConnectionManager:
     """Manages connections between web clients and local controllers"""
@@ -534,7 +538,27 @@ async def websocket_jdownloader_endpoint(
         
         # Update and get device
         jd.update_devices()
-        device = jd.get_device(device_id)
+        
+        # Get list of devices to find the device name for the given ID
+        devices = jd.list_devices()
+        device_name = None
+        for dev in devices:
+            dev_id = dev.get("id") if isinstance(dev, dict) else getattr(dev, "id", None)
+            if dev_id == device_id:
+                device_name = dev.get("name") if isinstance(dev, dict) else getattr(dev, "name", None)
+                break
+        
+        if not device_name:
+            await websocket.send_json({
+                "type": "error",
+                "error": f"Device {device_id} not found in device list",
+                "timestamp": datetime.now().isoformat()
+            })
+            await websocket.close(code=1008, reason="Device not found")
+            return
+        
+        # Get device object using the device name (not ID)
+        device = jd.get_device(device_name)
         
         if not device:
             await websocket.send_json({
@@ -553,6 +577,19 @@ async def websocket_jdownloader_endpoint(
             "device_name": device.name if hasattr(device, 'name') else "JDownloader",
             "timestamp": datetime.now().isoformat()
         })
+        
+        # Auto-fetch downloads after connection
+        try:
+            downloads_data = device.downloads.query_packages()
+            await websocket.send_json({
+                "type": "response",
+                "action": "get_downloads",
+                "success": True,
+                "downloads": downloads_data,
+                "timestamp": datetime.now().isoformat()
+            })
+        except Exception as e:
+            print(f"Failed to auto-fetch downloads: {e}")
         
         # Handle commands from web client
         while True:
@@ -615,18 +652,41 @@ async def execute_jdownloader_command(device, action: str, message: dict) -> dic
             }
         
         elif action == "get_downloads":
-            # Get download list
-            downloads = device.downloads.query_links()
+            # Get download packages and links
+            packages = device.downloads.query_packages()
             return {
                 "type": "response",
                 "action": action,
                 "success": True,
-                "downloads": downloads,
+                "downloads": packages,
                 "timestamp": datetime.now().isoformat()
             }
         
         elif action == "start":
-            device.downloads.start_downloads()
+            # Start/resume downloads
+            try:
+                # First, start the download controller
+                device.downloadcontroller.start_downloads()
+                
+                # Get all download packages to force start them
+                packages = device.downloads.query_packages()
+                
+                # Collect all package UUIDs to force download
+                package_uuids = [pkg.get('uuid') for pkg in packages if pkg.get('uuid')]
+                
+                if package_uuids:
+                    # Force download on all packages (this will start/resume paused downloads)
+                    print(f"[Start] Forcing download on {len(package_uuids)} package(s)")
+                    device.downloads.force_download([], package_uuids)
+                else:
+                    # If no packages, just call force_download with empty arrays
+                    device.downloadcontroller.force_download([], [])
+                    
+            except Exception as e:
+                print(f"Start downloads error: {e}")
+                import traceback
+                traceback.print_exc()
+            
             return {
                 "type": "response",
                 "action": action,
@@ -636,7 +696,7 @@ async def execute_jdownloader_command(device, action: str, message: dict) -> dic
             }
         
         elif action == "pause":
-            device.downloads.stop_downloads()
+            device.downloadcontroller.pause_downloads(True)
             return {
                 "type": "response",
                 "action": action,
@@ -646,7 +706,7 @@ async def execute_jdownloader_command(device, action: str, message: dict) -> dic
             }
         
         elif action == "stop":
-            device.downloads.stop_downloads()
+            device.downloadcontroller.stop_downloads()
             return {
                 "type": "response",
                 "action": action,
@@ -658,13 +718,91 @@ async def execute_jdownloader_command(device, action: str, message: dict) -> dic
         elif action == "add_links":
             links = message.get("links", [])
             package_name = message.get("package_name", "Downloads")
+            auto_start = message.get("auto_start", False)
             
             if links:
+                # Add links to linkgrabber
                 device.linkgrabber.add_links([{
                     "autostart": False,
                     "links": "\n".join(links),
                     "packageName": package_name
                 }])
+                
+                # If auto_start is enabled, move the package to downloads
+                if auto_start:
+                    try:
+                        # Wait for linkgrabber to process the links
+                        await asyncio.sleep(1.0)
+                        
+                        # Retry logic to find the package
+                        target_package = None
+                        for attempt in range(3):
+                            packages = device.linkgrabber.query_packages()
+                            
+                            print(f"[Auto-start] Attempt {attempt + 1}: Found {len(packages)} packages in linkgrabber")
+                            
+                            # Try to find package by exact name match first
+                            for pkg in packages:
+                                pkg_name = pkg.get('name', '')
+                                print(f"[Auto-start] Checking package: {pkg_name}, UUID: {pkg.get('uuid')}")
+                                if pkg_name == package_name:
+                                    target_package = pkg
+                                    break
+                            
+                            # If not found by exact match, try partial match (case-insensitive)
+                            if not target_package:
+                                for pkg in packages:
+                                    pkg_name = pkg.get('name', '').lower()
+                                    if package_name.lower() in pkg_name or pkg_name in package_name.lower():
+                                        target_package = pkg
+                                        print(f"[Auto-start] Found package by partial match: {pkg.get('name')}")
+                                        break
+                            
+                            if target_package:
+                                break
+                            
+                            # Wait before retry
+                            if attempt < 2:
+                                await asyncio.sleep(1.0)
+                        
+                        if target_package and 'uuid' in target_package:
+                            package_uuid = target_package['uuid']
+                            print(f"[Auto-start] Moving package '{target_package.get('name')}' (UUID: {package_uuid}) to downloads")
+                            
+                            # Move to download list (auto-starts download)
+                            device.linkgrabber.move_to_downloadlist([], [package_uuid])
+                            
+                            return {
+                                "type": "response",
+                                "action": action,
+                                "success": True,
+                                "message": f"Added {len(links)} link(s) and started download",
+                                "package_name": target_package.get('name'),
+                                "timestamp": datetime.now().isoformat()
+                            }
+                        else:
+                            # Package not found - return detailed info
+                            all_packages = [pkg.get('name', 'Unknown') for pkg in packages] if 'packages' in locals() else []
+                            return {
+                                "type": "response",
+                                "action": action,
+                                "success": True,
+                                "message": f"Added {len(links)} link(s) but could not find package '{package_name}' to auto-start",
+                                "available_packages": all_packages,
+                                "timestamp": datetime.now().isoformat()
+                            }
+                    except Exception as e:
+                        # If auto-start fails, still report success for adding links
+                        print(f"[Auto-start] Error: {e}")
+                        import traceback
+                        traceback.print_exc()
+                        return {
+                            "type": "response",
+                            "action": action,
+                            "success": True,
+                            "message": f"Added {len(links)} link(s) but auto-start failed: {str(e)}",
+                            "timestamp": datetime.now().isoformat()
+                        }
                 
                 return {
                     "type": "response",
@@ -684,23 +822,117 @@ async def execute_jdownloader_command(device, action: str, message: dict) -> dic
         
         elif action == "status":
             # Get download status
-            status = device.downloads.get_speed_in_bytes()
+            speed = device.downloadcontroller.get_speed_in_bytes()
+            state = device.downloadcontroller.get_current_state()
+            packages = device.downloads.query_packages()
+            
+            # Calculate stats
+            active_downloads = sum(1 for pkg in packages if pkg.get('running', False))
+            total_downloads = len(packages)
+            
+            # Calculate overall progress
+            total_bytes = sum(pkg.get('bytesTotal', 0) for pkg in packages)
+            loaded_bytes = sum(pkg.get('bytesLoaded', 0) for pkg in packages)
+            progress = (loaded_bytes / total_bytes * 100) if total_bytes > 0 else 0
+            
             return {
                 "type": "response",
                 "action": action,
                 "success": True,
-                "speed": status,
+                "speed": speed,
+                "state": state,
+                "active_downloads": active_downloads,
+                "total_downloads": total_downloads,
+                "progress": progress,
                 "timestamp": datetime.now().isoformat()
             }
         
         elif action == "get_linkgrabber":
             # Get linkgrabber list
-            links = device.linkgrabber.query_links()
+            links = device.linkgrabber.query_packages()
             return {
                 "type": "response",
                 "action": action,
                 "success": True,
                 "links": links,
+                "timestamp": datetime.now().isoformat()
+            }
+        
+        elif action == "get_linkgrabber_links":
+            # Get links within a specific linkgrabber package
+            package_uuid = message.get("package_uuid")
+            if not package_uuid:
+                return {
+                    "type": "response",
+                    "action": action,
+                    "success": False,
+                    "error": "package_uuid is required",
+                    "timestamp": datetime.now().isoformat()
+                }
+            
+            # Query links filtered by package UUID
+            links = device.linkgrabber.query_links([{
+                "packageUUIDs": [package_uuid],
+                "bytesTotal": True,
+                "enabled": True,
+                "url": True,
+                "availability": True,
+                "status": True,
+                "maxResults": -1,
+                "startAt": 0
+            }])
+            
+            return {
+                "type": "response",
+                "action": action,
+                "success": True,
+                "package_uuid": package_uuid,
+                "links": links,
+                "timestamp": datetime.now().isoformat()
+            }
+        
+        elif action == "move_to_downloads":
+            # Move linkgrabber packages to download list
+            link_ids = message.get("link_ids", [])
+            package_ids = message.get("package_ids", [])
+            
+            if not link_ids and not package_ids:
+                return {
+                    "type": "response",
+                    "action": action,
+                    "success": False,
+                    "error": "Either link_ids or package_ids is required",
+                    "timestamp": datetime.now().isoformat()
+                }
+            
+            device.linkgrabber.move_to_downloadlist(link_ids, package_ids)
+            
+            return {
+                "type": "response",
+                "action": action,
+                "success": True,
+                "message": f"Moved {len(package_ids)} package(s) and {len(link_ids)} link(s) to downloads",
+                "timestamp": datetime.now().isoformat()
+            }
+        
+        elif action == "start_monitoring":
+            # Start monitoring is handled by the client side with periodic status calls
+            # Return success to acknowledge the request
+            return {
+                "type": "response",
+                "action": action,
+                "success": True,
+                "message": "Monitoring started (client-side)",
+                "timestamp": datetime.now().isoformat()
+            }
+        
+        elif action == "stop_monitoring":
+            # Stop monitoring is handled by the client side
+            return {
+                "type": "response",
+                "action": action,
+                "success": True,
+                "message": "Monitoring stopped",
                 "timestamp": datetime.now().isoformat()
             }
         

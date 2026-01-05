@@ -1,28 +1,9 @@
-INFO:     Started server process [3597728]
+INFO:     Started server process [3624605]
 INFO:     Waiting for application startup.
 INFO:     Application startup complete.
 INFO:     Uvicorn running on http://0.0.0.0:8080 (Press CTRL+C to quit)
-INFO:     127.0.0.1:48142 - "WebSocket /ws/client?controller_id=1e4c72853aeb6cf78dd5ed8538a1b435" 403
-INFO:     connection rejected (403 Forbidden)
-INFO:     connection closed
-INFO:     127.0.0.1:48144 - "WebSocket /ws/client?controller_id=1e4c72853aeb6cf78dd5ed8538a1b435" 403
-INFO:     connection rejected (403 Forbidden)
-INFO:     connection closed
-Traceback (most recent call last):
-  File "/home/ght/project/jd2-websocket-relay/src/relay/relay_server.py", line 281, in get_jdownloader_devices
-    success = jd.connect(request.email, request.password)
-  File "/home/ght/project/jd2-websocket-relay/venv/lib/python3.13/site-packages/myjdapi/myjdapi.py", line 1429, in connect
-    response = self.request_api("/my/connect", "GET", [("email", email),
-                                                       ("appkey",
-                                                        self.__app_key)])
-  File "/home/ght/project/jd2-websocket-relay/venv/lib/python3.13/site-packages/myjdapi/myjdapi.py", line 1654, in request_api
-    raise (MYJDApiException.get_exception(error_msg["src"], error_msg["type"], msg))
-myjdapi.exception.MYJDEmailInvalidException: 
-	SOURCE: MYJD
-	TYPE: EMAIL_INVALID
-------
-REQUEST_URL: https://api.jdownloader.org/my/connect/my/connect?email=wrong%40example.com&appkey=jd2-websocket-relay&rid=1767549877&signature=3d9c950701dcbbe4d7bba83f6dc546b41c7cdc65d2777a751f5266c650f9e93b
-
+INFO:     127.0.0.1:56408 - "WebSocket /ws/jdownloader?device_id=1e4c72853aeb6cf78dd5ed8538a1b435&email=quangdn%40giahungtech.com.vn&password=Giahung%402024" [accepted]
+INFO:     connection open
 ======================================================================
 🚀 JDownloader WebSocket Relay Server
 ======================================================================
@@ -44,21 +25,21 @@ Press CTRL+C to stop the server
 
 ✅ JDownloader account: quangdn@giahungtech.com.vn
 
-Attempting to connect to My.JDownloader with email: wrong@example.com
-Error in get_jdownloader_devices: MYJDEmailInvalidException: 
-	SOURCE: MYJD
-	TYPE: EMAIL_INVALID
-------
-REQUEST_URL: https://api.jdownloader.org/my/connect/my/connect?email=wrong%40example.com&appkey=jd2-websocket-relay&rid=1767549877&signature=3d9c950701dcbbe4d7bba83f6dc546b41c7cdc65d2777a751f5266c650f9e93b
-
-INFO:     127.0.0.1:48158 - "POST /api/jdownloader/devices HTTP/1.1" 500 Internal Server Error
-INFO:     127.0.0.1:49066 - "WebSocket /ws/client?controller_id=1e4c72853aeb6cf78dd5ed8538a1b435" 403
-INFO:     connection rejected (403 Forbidden)
+INFO:     127.0.0.1:56364 - "GET /demo HTTP/1.1" 200 OK
+JDownloader WebSocket disconnected: 1e4c72853aeb6cf78dd5ed8538a1b435
+INFO:     127.0.0.1:56378 - "GET /.well-known/appspecific/com.chrome.devtools.json HTTP/1.1" 404 Not Found
 INFO:     connection closed
-INFO:     127.0.0.1:46550 - "WebSocket /ws/client?controller_id=1e4c72853aeb6cf78dd5ed8538a1b435" 403
-INFO:     connection rejected (403 Forbidden)
+INFO:     127.0.0.1:56364 - "GET /static/websocket_client.css HTTP/1.1" 200 OK
+INFO:     127.0.0.1:56376 - "GET /static/websocket_client.js HTTP/1.1" 200 OK
+INFO:     127.0.0.1:56392 - "WebSocket /ws/jdownloader?device_id=1e4c72853aeb6cf78dd5ed8538a1b435&email=quangdn%40giahungtech.com.vn&password=Giahung%402024" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:43862 - "WebSocket /ws/jdownloader?device_id=1e4c72853aeb6cf78dd5ed8538a1b435&email=quangdn%40giahungtech.com.vn&password=Giahung%402024" [accepted]
+INFO:     connection open
 INFO:     connection closed
-Attempting to connect to My.JDownloader with email: quangdn@giahungtech.com.vn
-Successfully connected for quangdn@giahungtech.com.vn
-Found 1 devices
-INFO:     127.0.0.1:52838 - "POST /api/jdownloader/devices HTTP/1.1" 200 OK
+INFO:     127.0.0.1:37612 - "WebSocket /ws/jdownloader?device_id=1e4c72853aeb6cf78dd5ed8538a1b435&email=quangdn%40giahungtech.com.vn&password=Giahung%402024" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:39994 - "WebSocket /ws/jdownloader?device_id=1e4c72853aeb6cf78dd5ed8538a1b435&email=quangdn%40giahungtech.com.vn&password=Giahung%402024" [accepted]
+INFO:     connection open
+INFO:     connection closed
+INFO:     127.0.0.1:49688 - "WebSocket /ws/jdownloader?device_id=1e4c72853aeb6cf78dd5ed8538a1b435&email=quangdn%40giahungtech.com.vn&password=Giahung%402024" [accepted]
+INFO:     connection open
